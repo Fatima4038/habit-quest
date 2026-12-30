@@ -4,63 +4,272 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Habit Quest 🌙</title>
-<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
-<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<!-- React via CDN: no build step, just open this file. Production builds are
+     smaller/faster than the development builds. -->
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body { background: #0F0F1A; color: #F0EAF8; font-family: 'Segoe UI', system-ui, sans-serif; }
-  ::-webkit-scrollbar { display: none; }
   input::placeholder { color: #6B5A80; }
-  input:focus { border-color: rgba(139,107,177,0.6) !important; }
+  input:focus { border-color: rgba(139,107,177,0.6) !important; outline: none; }
+  button { font-family: inherit; }
   button:hover { opacity: 0.88; }
+  /* Visible keyboard focus everywhere (accessibility). */
+  button:focus-visible, input:focus-visible {
+    outline: 2px solid #C8A8E9; outline-offset: 2px;
+  }
   @keyframes popUp {
     0%   { opacity: 1; transform: translateY(0) scale(1); }
     60%  { opacity: 1; transform: translateY(-22px) scale(1.15); }
     100% { opacity: 0; transform: translateY(-38px) scale(0.85); }
   }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
 </style>
 </head>
 <body>
 <div id="root"></div>
-<script type="text/babel">
 
-const CATEGORIES = [
+<!-- ============================================================
+     Pure logic (no React, no JSX) lives in this first script so it
+     can be read — and unit-tested — on its own. The UI below only
+     renders what these functions compute.
+     ============================================================ -->
+<script>
+// ---------- Constants ----------
+var CATEGORIES = [
   { id: "deen",   label: "Deen",   emoji: "🌙", color: "#8B6BB1" },
   { id: "health", label: "Health", emoji: "💪", color: "#4CAF82" },
   { id: "study",  label: "Study",  emoji: "📚", color: "#E8A838" },
   { id: "life",   label: "Life",   emoji: "✨", color: "#E07A7A" },
 ];
-
-const XP_VALUES = { easy: 10, medium: 20, hard: 35 };
-
-const RANKS = [
-  { min: 0,   max: 49,       title: "Novice",    icon: "🌱" },
-  { min: 50,  max: 99,       title: "Rising",    icon: "⭐" },
-  { min: 100, max: 149,      title: "Achiever",  icon: "🔥" },
-  { min: 150, max: 199,      title: "Champion",  icon: "💎" },
-  { min: 200, max: Infinity, title: "Legend",    icon: "👑" },
-];
-
-const QUOTES = [
+var XP_VALUES = { easy: 10, medium: 20, hard: 35 };
+var QUOTES = [
   "Actions are judged by intentions.",
   "Take care of your good deeds as you take care of your wealth.",
   "Verily, with hardship comes ease.",
   "Begin with Bismillah and end with Alhamdulillah.",
   "Small deeds done consistently are beloved.",
 ];
-
-const DEFAULT_TASKS = [
-  { id: 1, text: "Fajr prayer",              category: "deen",   difficulty: "easy",   done: false },
-  { id: 2, text: "Read Quran (1 page)",       category: "deen",   difficulty: "medium", done: false },
-  { id: 3, text: "Drink 8 glasses of water",  category: "health", difficulty: "easy",   done: false },
-  { id: 4, text: "Study session (1 hr)",      category: "study",  difficulty: "hard",   done: false },
-  { id: 5, text: "Evening walk",              category: "health", difficulty: "medium", done: false },
+var DEFAULT_HABITS = [
+  { id: "h1", text: "Fajr prayer",             category: "deen",   difficulty: "easy",   recurring: true },
+  { id: "h2", text: "Read Quran (1 page)",     category: "deen",   difficulty: "medium", recurring: true },
+  { id: "h3", text: "Drink 8 glasses of water",category: "health", difficulty: "easy",   recurring: true },
+  { id: "h4", text: "Study session (1 hr)",    category: "study",  difficulty: "hard",   recurring: true },
+  { id: "h5", text: "Evening walk",            category: "health", difficulty: "medium", recurring: true },
 ];
 
-function getRank(xp) {
-  return RANKS.find(r => xp >= r.min && xp <= r.max) || RANKS[0];
+// ---------- Dates: always LOCAL time ----------
+// Bug fixed: toISOString() is UTC, so in Sharjah (UTC+4) the "day"
+// used to roll over at 4am local instead of midnight.
+function dateKey(d) {
+  var m = String(d.getMonth() + 1).padStart(2, "0");
+  var day = String(d.getDate()).padStart(2, "0");
+  return d.getFullYear() + "-" + m + "-" + day;
 }
+function todayKey() { return dateKey(new Date()); }
+function addDays(key, n) {
+  var p = key.split("-").map(Number);
+  var d = new Date(p[0], p[1] - 1, p[2]);
+  d.setDate(d.getDate() + n);
+  return dateKey(d);
+}
+function lastNDays(n, endKey) {
+  var days = [];
+  for (var i = n - 1; i >= 0; i--) days.push(addDays(endKey, -i));
+  return days;
+}
+
+// ---------- Levels ----------
+// Cumulative XP needed to REACH a level: L1=0, L2=100, L3=300,
+// L4=600, L5=1000, L6=1500... (each level costs 50 more than the last).
+// Bug fixed: the old ranks topped out at 200 XP ("Legend" in ~2 days).
+function xpForLevel(level) { return 50 * level * (level - 1); }
+var LEVEL_TITLES = [
+  { minLevel: 1,  title: "Novice",    icon: "🌱" },
+  { minLevel: 3,  title: "Rising",    icon: "⭐" },
+  { minLevel: 5,  title: "Achiever",  icon: "🔥" },
+  { minLevel: 8,  title: "Champion",  icon: "💎" },
+  { minLevel: 12, title: "Legend",    icon: "👑" },
+];
+function levelInfo(totalXP) {
+  var level = 1;
+  while (xpForLevel(level + 1) <= totalXP) level++;
+  var floor = xpForLevel(level), ceil = xpForLevel(level + 1);
+  var title = LEVEL_TITLES[0];
+  LEVEL_TITLES.forEach(function (t) { if (level >= t.minLevel) title = t; });
+  return {
+    level: level, title: title.title, icon: title.icon,
+    xpIntoLevel: totalXP - floor,
+    xpForNextLevel: ceil - floor,
+    xpToNext: ceil - totalXP,
+    progress: Math.round(((totalXP - floor) / (ceil - floor)) * 100),
+  };
+}
+
+// ---------- State shape (v2) ----------
+// {
+//   habits:      [{id, text, category, difficulty, recurring, date?}]
+//                recurring=true  -> a daily habit, shown every day
+//                recurring=false -> a one-off task, shown only on `date`
+//   completions: { "2026-12-30": { habitId: xpAwarded, ... }, ... }
+//   questDays:   ["2026-12-29", ...]  days ALL daily habits were done
+// }
+// Design decision: total XP is DERIVED by summing `completions` — it is
+// never stored as its own counter. The old version stored totalXP and
+// added today's XP on top for display, double-counting it. With one
+// source of truth that bug cannot come back. Storing xpAwarded (not
+// just "done") means editing a habit's difficulty later does not
+// rewrite XP you already earned.
+function emptyState() {
+  return { habits: DEFAULT_HABITS.slice(), completions: {}, questDays: [] };
+}
+function totalXP(state) {
+  var sum = 0;
+  Object.values(state.completions).forEach(function (day) {
+    Object.values(day).forEach(function (xp) { sum += xp; });
+  });
+  return sum;
+}
+function xpOn(state, key) {
+  var day = state.completions[key] || {};
+  return Object.values(day).reduce(function (s, xp) { return s + xp; }, 0);
+}
+function isDone(state, key, id) {
+  return !!(state.completions[key] && state.completions[key][id] !== undefined);
+}
+// Habits visible on a given day: all daily habits + that day's one-offs.
+// Bug fixed: custom tasks used to be saved inside one day's list, so
+// they vanished the next morning. Daily habits now live in their own
+// list and simply reappear, unchecked, every day.
+function habitsForDay(state, key) {
+  return state.habits.filter(function (h) { return h.recurring || h.date === key; });
+}
+function allDailyDone(state, key) {
+  var daily = state.habits.filter(function (h) { return h.recurring; });
+  return daily.length > 0 && daily.every(function (h) { return isDone(state, key, h.id); });
+}
+
+// Toggle one habit for one day. Returns a NEW state (React-friendly).
+// Streak safety: questDays is a SET of dates. Toggling the last habit
+// off and on again re-adds the same date — it can never count twice.
+// Bug fixed: the old code did streak+1 on every completion toggle.
+function toggleHabit(state, key, id) {
+  var habit = state.habits.find(function (h) { return h.id === id; });
+  if (!habit) return state;
+  var completions = Object.assign({}, state.completions);
+  var day = Object.assign({}, completions[key]);
+  if (day[id] !== undefined) delete day[id];
+  else day[id] = XP_VALUES[habit.difficulty];
+  completions[key] = day;
+  var next = Object.assign({}, state, { completions: completions });
+  var questDays = state.questDays.filter(function (d) { return d !== key; });
+  if (allDailyDone(next, key)) questDays.push(key);
+  next.questDays = questDays;
+  return next;
+}
+
+// Current streak = consecutive quest days ending today, or yesterday
+// (today isn't over yet, so it doesn't break the streak).
+function currentStreak(questDays, endKey) {
+  var set = new Set(questDays);
+  var cursor = set.has(endKey) ? endKey : addDays(endKey, -1);
+  var streak = 0;
+  while (set.has(cursor)) { streak++; cursor = addDays(cursor, -1); }
+  return streak;
+}
+// Per-habit stats: total completions + that habit's own streak.
+function habitStats(state, id, endKey) {
+  var count = 0;
+  Object.keys(state.completions).forEach(function (k) {
+    if (state.completions[k][id] !== undefined) count++;
+  });
+  var cursor = isDone(state, endKey, id) ? endKey : addDays(endKey, -1);
+  var streak = 0;
+  while (isDone(state, cursor, id)) { streak++; cursor = addDays(cursor, -1); }
+  return { count: count, streak: streak };
+}
+
+// ---------- Storage + migration from v1 ----------
+var STORAGE_KEY = "hq_v2";
+function loadJSON(key, fallback) {
+  try {
+    var v = localStorage.getItem(key);
+    return v !== null ? JSON.parse(v) : fallback;
+  } catch (e) { return fallback; }
+}
+function saveJSON(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { /* private mode etc. */ }
+}
+
+// v1 stored: hq_tasks_<date> (that day's tasks incl. done flags),
+// hq_xp_total, hq_streak, hq_last_day. We rebuild v2 from the per-day
+// task lists: every task ever seen becomes a daily habit, every done
+// flag becomes a completion. v1's totalXP is deliberately NOT carried
+// over on top — it double-counted; the completions already contain
+// the real XP. Only if there are no task lists at all do we seed the
+// old total as a one-off "legacy" completion so nothing is lost.
+function migrateV1() {
+  var taskKeys = [];
+  for (var i = 0; i < localStorage.length; i++) {
+    var k = localStorage.key(i);
+    if (k && k.indexOf("hq_tasks_") === 0) taskKeys.push(k);
+  }
+  if (taskKeys.length === 0 && loadJSON("hq_xp_total", 0) === 0) return null;
+
+  var habitsById = {}, completions = {};
+  taskKeys.sort().forEach(function (k) {
+    var date = k.slice("hq_tasks_".length);
+    (loadJSON(k, []) || []).forEach(function (t) {
+      var id = "h" + t.id;
+      habitsById[id] = {
+        id: id, text: t.text, category: t.category,
+        difficulty: t.difficulty, recurring: true,
+      };
+      if (t.done) {
+        completions[date] = completions[date] || {};
+        completions[date][id] = XP_VALUES[t.difficulty] || 10;
+      }
+    });
+  });
+  var habits = Object.values(habitsById);
+  if (habits.length === 0) habits = DEFAULT_HABITS.slice();
+  if (Object.keys(completions).length === 0) {
+    var legacyXP = loadJSON("hq_xp_total", 0);
+    if (legacyXP > 0) {
+      var d = loadJSON("hq_last_day", todayKey());
+      completions[d] = { legacy: legacyXP };
+    }
+  }
+  // Rebuild quest days from completions; if v1 had a streak but the
+  // day lists are incomplete, seed that many consecutive days ending
+  // on the last active day so the streak isn't lost in the upgrade.
+  var state = { habits: habits, completions: completions, questDays: [] };
+  state.questDays = Object.keys(completions).filter(function (d) {
+    return allDailyDone(state, d);
+  });
+  var oldStreak = loadJSON("hq_streak", 0);
+  var lastDay = loadJSON("hq_last_day", null);
+  if (oldStreak > 0 && lastDay && currentStreak(state.questDays, todayKey()) < oldStreak) {
+    for (var j = 0; j < oldStreak; j++) {
+      var qd = addDays(lastDay, -j);
+      if (state.questDays.indexOf(qd) === -1) state.questDays.push(qd);
+    }
+  }
+  return state;
+}
+function loadState() {
+  var saved = loadJSON(STORAGE_KEY, null);
+  if (saved && Array.isArray(saved.habits)) return saved;
+  return migrateV1() || emptyState();
+}
+</script>
+
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
 
 function getGreeting() {
   const h = new Date().getHours();
@@ -68,104 +277,88 @@ function getGreeting() {
   if (h < 17) return "Good afternoon";
   return "Good evening";
 }
-
-function load(key, fallback) {
-  try { const v = localStorage.getItem(key); return v !== null ? JSON.parse(v) : fallback; }
-  catch { return fallback; }
-}
-function save(key, val) {
-  try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+// Same quote all day (the old version re-rolled on every reload).
+function quoteOfTheDay(key) {
+  let hash = 0;
+  for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return QUOTES[hash % QUOTES.length];
 }
 
-function getTodayKey() {
-  return new Date().toISOString().split("T")[0];
-}
+const DIFFS = [
+  { id: "easy",   label: "Easy",   xp: 10, color: "#4CAF82" },
+  { id: "medium", label: "Medium", xp: 20, color: "#E8A838" },
+  { id: "hard",   label: "Hard",   xp: 35, color: "#E07A7A" },
+];
 
 function App() {
-  const todayKey = getTodayKey();
+  const today = todayKey();
+  const [state, setState] = useState(loadState);
+  const [filter, setFilter] = useState("all");
+  const [celebration, setCelebration] = useState(null);
+  // form: null = closed; otherwise {id? , text, category, difficulty, recurring}
+  const [form, setForm] = useState(null);
 
-  const [tasks, setTasks] = React.useState(() => {
-    const saved = load("hq_tasks_" + todayKey, null);
-    return saved || DEFAULT_TASKS.map(t => ({ ...t, done: false }));
-  });
+  useEffect(() => { saveJSON(STORAGE_KEY, state); }, [state]);
 
-  const [totalXP,  setTotalXP]  = React.useState(() => load("hq_xp_total", 0));
-  const [streak,   setStreak]   = React.useState(() => {
-    const last = load("hq_last_day", null);
-    const s    = load("hq_streak", 0);
-    if (!last) return s;
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yKey = yesterday.toISOString().split("T")[0];
-    return (last === todayKey || last === yKey) ? s : 0;
-  });
-
-  const [showAdd,     setShowAdd]     = React.useState(false);
-  const [newTask,     setNewTask]     = React.useState({ text: "", category: "life", difficulty: "easy" });
-  const [celebration, setCelebration] = React.useState(null);
-  const [filter,      setFilter]      = React.useState("all");
-  const [nextId,      setNextId]      = React.useState(() => load("hq_next_id", 100));
-  const [quote]                       = React.useState(() => QUOTES[Math.floor(Math.random() * QUOTES.length)]);
-
-  // Persist whenever tasks change
-  React.useEffect(() => {
-    save("hq_tasks_" + todayKey, tasks);
-    const earned = tasks.filter(t => t.done).reduce((s, t) => s + XP_VALUES[t.difficulty], 0);
-    save("hq_xp_today_" + todayKey, earned);
-  }, [tasks]);
-
-  React.useEffect(() => { save("hq_xp_total", totalXP); }, [totalXP]);
-  React.useEffect(() => { save("hq_streak", streak); },   [streak]);
-  React.useEffect(() => { save("hq_next_id", nextId); },  [nextId]);
-
-  const todayXP = tasks.filter(t => t.done).reduce((s, t) => s + XP_VALUES[t.difficulty], 0);
-  const maxXP   = tasks.reduce((s, t) => s + XP_VALUES[t.difficulty], 0);
-  const pct     = maxXP > 0 ? Math.round((todayXP / maxXP) * 100) : 0;
-  const rank    = getRank(totalXP + todayXP);
-  const done    = tasks.filter(t => t.done).length;
-
-  function toggleTask(id) {
-    setTasks(prev => prev.map(t => {
-      if (t.id !== id) return t;
-      const nowDone = !t.done;
-      if (nowDone) {
-        const gained = XP_VALUES[t.difficulty];
-        setCelebration({ text: `+${gained} XP`, id });
-        setTimeout(() => setCelebration(null), 1200);
-        // Check if all done → streak
-        const allDone = prev.filter(x => x.id !== id).every(x => x.done);
-        if (allDone) {
-          const newXP = totalXP + todayXP + gained;
-          setTotalXP(newXP);
-          setStreak(s => s + 1);
-          save("hq_last_day", todayKey);
-        }
-      }
-      return { ...t, done: nowDone };
-    }));
-  }
-
-  function addTask() {
-    if (!newTask.text.trim()) return;
-    const t = { ...newTask, text: newTask.text.trim(), id: nextId, done: false };
-    setTasks(prev => [...prev, t]);
-    setNextId(n => n + 1);
-    setNewTask({ text: "", category: "life", difficulty: "easy" });
-    setShowAdd(false);
-  }
-
-  function removeTask(id) {
-    setTasks(prev => prev.filter(t => t.id !== id));
-  }
-
+  const todaysHabits = habitsForDay(state, today);
+  const xp = totalXP(state);
+  const lvl = levelInfo(xp);
+  const todayXP = xpOn(state, today);
+  const maxXP = todaysHabits.reduce((s, h) => s + XP_VALUES[h.difficulty], 0);
+  const pct = maxXP > 0 ? Math.round((todayXP / maxXP) * 100) : 0;
+  const doneCount = todaysHabits.filter(h => isDone(state, today, h.id)).length;
+  const streak = currentStreak(state.questDays, today);
+  const week = useMemo(
+    () => lastNDays(7, today).map(k => ({ key: k, xp: xpOn(state, k) })),
+    [state, today]
+  );
+  const weekMax = Math.max(1, ...week.map(d => d.xp));
+  const filtered = filter === "all" ? todaysHabits : todaysHabits.filter(h => h.category === filter);
   const cat = id => CATEGORIES.find(c => c.id === id);
-  const filtered = filter === "all" ? tasks : tasks.filter(t => t.category === filter);
 
-  // ── styles ────────────────────────────────────────────────
+  function toggle(habit) {
+    const wasDone = isDone(state, today, habit.id);
+    if (!wasDone) {
+      setCelebration({ text: `+${XP_VALUES[habit.difficulty]} XP`, id: habit.id });
+      setTimeout(() => setCelebration(null), 1200);
+    }
+    setState(prev => toggleHabit(prev, today, habit.id));
+  }
+
+  function submitForm() {
+    if (!form.text.trim()) return;
+    const clean = { ...form, text: form.text.trim() };
+    setState(prev => {
+      if (clean.id) { // editing: past XP stays as awarded (see completions)
+        return { ...prev, habits: prev.habits.map(h =>
+          h.id === clean.id
+            ? { ...h, text: clean.text, category: clean.category,
+                difficulty: clean.difficulty, recurring: clean.recurring,
+                date: clean.recurring ? undefined : today }
+            : h) };
+      }
+      const habit = {
+        id: "h" + Date.now().toString(36), text: clean.text,
+        category: clean.category, difficulty: clean.difficulty,
+        recurring: clean.recurring,
+        date: clean.recurring ? undefined : today,
+      };
+      return { ...prev, habits: [...prev.habits, habit] };
+    });
+    setForm(null);
+  }
+
+  function removeHabit(id) {
+    // XP already earned from this habit stays in history on purpose:
+    // deleting a habit shouldn't erase progress you really made.
+    setState(prev => ({ ...prev, habits: prev.habits.filter(h => h.id !== id) }));
+    if (form && form.id === id) setForm(null);
+  }
+
   const s = {
     wrap:  { maxWidth: 480, margin: "0 auto", padding: "24px 16px 110px", position: "relative" },
-    card:  { background: "linear-gradient(135deg,#1C1533,#211842)", border: "1px solid rgba(139,107,177,.3)", borderRadius: 20, padding: "20px 22px", marginBottom: 20 },
-    tag:   (color) => ({ fontSize: 11, color, background: color + "22", padding: "2px 8px", borderRadius: 999 }),
+    card:  { background: "linear-gradient(135deg,#1C1533,#211842)", border: "1px solid rgba(139,107,177,.3)", borderRadius: 20, padding: "20px 22px", marginBottom: 16 },
+    tag:   color => ({ fontSize: 11, color, background: color + "22", padding: "2px 8px", borderRadius: 999 }),
     chip:  (active, color) => ({
       flexShrink: 0, padding: "6px 14px", borderRadius: 999,
       border: `1px solid ${active ? (color || "#8B6BB1") : "rgba(255,255,255,.1)"}`,
@@ -173,11 +366,11 @@ function App() {
       color: active ? (color || "#C8A8E9") : "#9B8AB0",
       fontSize: 13, cursor: "pointer", fontWeight: active ? 600 : 400,
     }),
-    taskRow: (done) => ({
-      display: "flex", alignItems: "center", gap: 14,
+    taskRow: done => ({
+      display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left",
       background: done ? "rgba(76,175,130,.08)" : "rgba(255,255,255,.04)",
       border: `1px solid ${done ? "rgba(76,175,130,.25)" : "rgba(255,255,255,.08)"}`,
-      borderRadius: 14, padding: "14px 16px", cursor: "pointer",
+      borderRadius: 14, padding: "14px 16px", cursor: "pointer", color: "inherit",
     }),
     check: (done, color) => ({
       width: 24, height: 24, borderRadius: 8, flexShrink: 0,
@@ -185,19 +378,14 @@ function App() {
       background: done ? "#4CAF82" : "transparent",
       display: "flex", alignItems: "center", justifyContent: "center",
     }),
+    iconBtn: { background: "none", border: "none", color: "#9B8AB0", cursor: "pointer",
+               fontSize: 15, padding: "6px 4px", lineHeight: 1, opacity: .75, flexShrink: 0 },
     addInput: {
       width: "100%", padding: "12px 14px", borderRadius: 12,
       border: "1px solid rgba(139,107,177,.3)", background: "rgba(255,255,255,.05)",
-      color: "#F0EAF8", fontSize: 14, outline: "none", marginBottom: 12,
+      color: "#F0EAF8", fontSize: 14, marginBottom: 12,
     },
-    catBtn: (active, color) => ({
-      display: "block", width: "100%", padding: "7px 12px", borderRadius: 10,
-      textAlign: "left", marginBottom: 4,
-      border: `1px solid ${active ? color : "rgba(255,255,255,.08)"}`,
-      background: active ? color + "22" : "transparent",
-      color: active ? color : "#9B8AB0", fontSize: 13, cursor: "pointer",
-    }),
-    diffBtn: (active, color) => ({
+    optBtn: (active, color) => ({
       display: "block", width: "100%", padding: "7px 12px", borderRadius: 10,
       textAlign: "left", marginBottom: 4,
       border: `1px solid ${active ? color : "rgba(255,255,255,.08)"}`,
@@ -206,202 +394,264 @@ function App() {
     }),
   };
 
-  const DIFFS = [
-    { id: "easy",   label: "Easy",   xp: 10, color: "#4CAF82" },
-    { id: "medium", label: "Medium", xp: 20, color: "#E8A838" },
-    { id: "hard",   label: "Hard",   xp: 35, color: "#E07A7A" },
-  ];
-
   return (
     <div style={{ minHeight: "100vh" }}>
-      {/* ambient glows */}
-      <div style={{ position:"fixed", inset:0, pointerEvents:"none", overflow:"hidden" }}>
-        <div style={{ position:"absolute", top:"-10%", right:"-10%", width:400, height:400, borderRadius:"50%", background:"radial-gradient(circle,rgba(139,107,177,.12) 0%,transparent 70%)" }} />
-        <div style={{ position:"absolute", bottom:"-5%", left:"-5%",  width:300, height:300, borderRadius:"50%", background:"radial-gradient(circle,rgba(76,175,130,.08)  0%,transparent 70%)" }} />
+      <div aria-hidden="true" style={{ position: "fixed", inset: 0, pointerEvents: "none", overflow: "hidden" }}>
+        <div style={{ position: "absolute", top: "-10%", right: "-10%", width: 400, height: 400, borderRadius: "50%", background: "radial-gradient(circle,rgba(139,107,177,.12) 0%,transparent 70%)" }} />
+        <div style={{ position: "absolute", bottom: "-5%", left: "-5%", width: 300, height: 300, borderRadius: "50%", background: "radial-gradient(circle,rgba(76,175,130,.08) 0%,transparent 70%)" }} />
       </div>
 
-      <div style={s.wrap}>
-
-        {/* ── Header ── */}
-        <div style={{ marginBottom: 24 }}>
-          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
+      <main style={s.wrap}>
+        {/* Header */}
+        <header style={{ marginBottom: 24 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
             <div>
-              <p style={{ fontSize:13, color:"#9B8AB0", letterSpacing:1, textTransform:"uppercase" }}>{getGreeting()}, Fatima</p>
-              <h1 style={{ margin:"4px 0 0", fontSize:26, fontWeight:700, background:"linear-gradient(135deg,#C8A8E9,#8B6BB1)", WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent" }}>
+              <p style={{ fontSize: 13, color: "#9B8AB0", letterSpacing: 1, textTransform: "uppercase" }}>{getGreeting()}, Fatima</p>
+              <h1 style={{ margin: "4px 0 0", fontSize: 26, fontWeight: 700, background: "linear-gradient(135deg,#C8A8E9,#8B6BB1)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
                 Habit Quest
               </h1>
             </div>
-            <div style={{ textAlign:"right" }}>
-              <div style={{ fontSize:22 }}>{rank.icon}</div>
-              <div style={{ fontSize:12, color:"#C8A8E9", fontWeight:600 }}>{rank.title}</div>
-              <div style={{ fontSize:11, color:"#9B8AB0" }}>{totalXP + todayXP} XP total</div>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 22 }} aria-hidden="true">{lvl.icon}</div>
+              <div style={{ fontSize: 12, color: "#C8A8E9", fontWeight: 600 }}>Level {lvl.level} · {lvl.title}</div>
+              <div style={{ fontSize: 11, color: "#9B8AB0" }}>{xp} XP total</div>
             </div>
           </div>
-          <p style={{ margin:"12px 0 0", fontSize:13, color:"#9B8AB0", fontStyle:"italic", borderLeft:"2px solid #8B6BB1", paddingLeft:10 }}>
-            "{quote}"
+          <p style={{ margin: "12px 0 0", fontSize: 13, color: "#9B8AB0", fontStyle: "italic", borderLeft: "2px solid #8B6BB1", paddingLeft: 10 }}>
+            "{quoteOfTheDay(today)}"
           </p>
-        </div>
+        </header>
 
-        {/* ── Score card ── */}
-        <div style={s.card}>
-          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14 }}>
+        {/* Score + level card */}
+        <section style={s.card} aria-label="Today's score and level progress">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
             <div>
-              <div style={{ fontSize:13, color:"#9B8AB0", marginBottom:2 }}>Today's Score</div>
-              <div style={{ fontSize:38, fontWeight:800, color:"#C8A8E9", lineHeight:1 }}>
-                {pct}<span style={{ fontSize:18, fontWeight:400 }}>%</span>
+              <div style={{ fontSize: 13, color: "#9B8AB0", marginBottom: 2 }}>Today's Score</div>
+              <div style={{ fontSize: 38, fontWeight: 800, color: "#C8A8E9", lineHeight: 1 }}>
+                {pct}<span style={{ fontSize: 18, fontWeight: 400 }}>%</span>
               </div>
             </div>
-            <div style={{ display:"flex", gap:16 }}>
-              <div style={{ textAlign:"center" }}>
-                <div style={{ fontSize:22, fontWeight:700, color:"#E8A838" }}>+{todayXP}</div>
-                <div style={{ fontSize:11, color:"#9B8AB0" }}>XP today</div>
+            <div style={{ display: "flex", gap: 16 }}>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ fontSize: 22, fontWeight: 700, color: "#E8A838" }}>+{todayXP}</div>
+                <div style={{ fontSize: 11, color: "#9B8AB0" }}>XP today</div>
               </div>
-              <div style={{ textAlign:"center" }}>
-                <div style={{ fontSize:22, fontWeight:700, color:"#4CAF82" }}>{done}/{tasks.length}</div>
-                <div style={{ fontSize:11, color:"#9B8AB0" }}>done</div>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ fontSize: 22, fontWeight: 700, color: "#4CAF82" }}>{doneCount}/{todaysHabits.length}</div>
+                <div style={{ fontSize: 11, color: "#9B8AB0" }}>done</div>
               </div>
-              <div style={{ textAlign:"center" }}>
-                <div style={{ fontSize:22, fontWeight:700, color:"#E8A838" }}>🔥{streak}</div>
-                <div style={{ fontSize:11, color:"#9B8AB0" }}>streak</div>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ fontSize: 22, fontWeight: 700, color: "#E8A838" }}>🔥{streak}</div>
+                <div style={{ fontSize: 11, color: "#9B8AB0" }}>day streak</div>
               </div>
             </div>
           </div>
 
-          <div style={{ background:"rgba(255,255,255,.08)", borderRadius:999, height:10, overflow:"hidden" }}>
-            <div style={{ height:"100%", borderRadius:999, width:`${pct}%`, transition:"width .6s ease",
+          <div role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100"
+               aria-label="Today's completion"
+               style={{ background: "rgba(255,255,255,.08)", borderRadius: 999, height: 10, overflow: "hidden" }}>
+            <div style={{ height: "100%", borderRadius: 999, width: `${pct}%`, transition: "width .6s ease",
               background: pct >= 100 ? "linear-gradient(90deg,#4CAF82,#8BE8A8)" : "linear-gradient(90deg,#8B6BB1,#C8A8E9)" }} />
           </div>
+          {pct >= 100 && todaysHabits.length > 0 && (
+            <p style={{ marginTop: 10, fontSize: 13, color: "#4CAF82" }}>
+              Quest complete for today — Alhamdulillah 🌙
+            </p>
+          )}
 
-          <div style={{ marginTop:10, display:"flex", gap:4 }}>
-            {RANKS.map((r,i) => (
-              <div key={i} style={{ flex:1, height:3, borderRadius:2,
-                background: rank.title === r.title ? "#C8A8E9" : "rgba(255,255,255,.1)" }} />
-            ))}
+          {/* Level progress: XP into this level / XP this level costs */}
+          <div style={{ marginTop: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#9B8AB0", marginBottom: 5 }}>
+              <span>Level {lvl.level}</span>
+              <span>{lvl.xpIntoLevel} / {lvl.xpForNextLevel} XP · {lvl.xpToNext} to Level {lvl.level + 1}</span>
+            </div>
+            <div role="progressbar" aria-valuenow={lvl.progress} aria-valuemin="0" aria-valuemax="100"
+                 aria-label={`Progress to level ${lvl.level + 1}`}
+                 style={{ background: "rgba(255,255,255,.08)", borderRadius: 999, height: 6, overflow: "hidden" }}>
+              <div style={{ height: "100%", borderRadius: 999, width: `${lvl.progress}%`,
+                transition: "width .6s ease", background: "linear-gradient(90deg,#E8A838,#F2C96B)" }} />
+            </div>
           </div>
-          <div style={{ display:"flex", justifyContent:"space-between", marginTop:4 }}>
-            {RANKS.map((r,i) => <div key={i} style={{ fontSize:9, color:"#9B8AB0" }}>{r.icon}</div>)}
-          </div>
-        </div>
+        </section>
 
-        {/* ── Category filter ── */}
-        <div style={{ display:"flex", gap:8, marginBottom:16, overflowX:"auto", paddingBottom:4 }}>
-          {[{ id:"all", label:"All", emoji:"🗂️" }, ...CATEGORIES].map(c => (
-            <button key={c.id} onClick={() => setFilter(c.id)} style={s.chip(filter===c.id, c.color)}>
+        {/* Last 7 days */}
+        <section style={s.card} aria-label="XP earned in the last 7 days">
+          <h2 style={{ fontSize: 13, color: "#9B8AB0", fontWeight: 600, marginBottom: 12 }}>Last 7 days</h2>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 84 }}>
+            {week.map(d => {
+              const label = new Date(d.key + "T12:00:00")
+                .toLocaleDateString(undefined, { weekday: "narrow" });
+              const isToday = d.key === today;
+              return (
+                <div key={d.key} style={{ flex: 1, display: "flex", flexDirection: "column",
+                     alignItems: "center", gap: 5, height: "100%", justifyContent: "flex-end" }}
+                     title={`${d.key}: ${d.xp} XP`}>
+                  <span style={{ fontSize: 10, color: isToday ? "#C8A8E9" : "#9B8AB0" }}>{d.xp || ""}</span>
+                  <div style={{ width: "100%", maxWidth: 34, borderRadius: "6px 6px 2px 2px",
+                    height: `${Math.max(3, (d.xp / weekMax) * 52)}px`,
+                    background: isToday ? "linear-gradient(180deg,#C8A8E9,#8B6BB1)"
+                                        : "rgba(139,107,177,.4)" }} />
+                  <span style={{ fontSize: 11, color: isToday ? "#F0EAF8" : "#9B8AB0",
+                                 fontWeight: isToday ? 700 : 400 }}>{label}</span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Category filter */}
+        <div style={{ display: "flex", gap: 8, marginBottom: 16, overflowX: "auto", paddingBottom: 4 }}
+             role="group" aria-label="Filter by category">
+          {[{ id: "all", label: "All", emoji: "🗂️" }, ...CATEGORIES].map(c => (
+            <button key={c.id} onClick={() => setFilter(c.id)}
+                    aria-pressed={filter === c.id} style={s.chip(filter === c.id, c.color)}>
               {c.emoji} {c.label}
             </button>
           ))}
         </div>
 
-        {/* ── Task list ── */}
-        <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+        {/* Task list */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {filtered.length === 0 && (
-            <div style={{ textAlign:"center", color:"#9B8AB0", padding:40, fontSize:14 }}>
-              No tasks here yet ✨<br/><span style={{ fontSize:12 }}>Add one below!</span>
+            <div style={{ textAlign: "center", color: "#9B8AB0", padding: 40, fontSize: 14 }}>
+              {todaysHabits.length === 0
+                ? <>No habits yet 🌱<br /><span style={{ fontSize: 12 }}>Add your first one below — small and daily beats big and rare.</span></>
+                : <>Nothing in {cat(filter)?.label} today ✨<br /><span style={{ fontSize: 12 }}>Try another category, or add a task below.</span></>}
             </div>
           )}
-          {filtered.map(task => {
-            const c    = cat(task.category);
-            const xp   = XP_VALUES[task.difficulty];
-            const isC  = celebration?.id === task.id;
+          {filtered.map(habit => {
+            const c = cat(habit.category);
+            const done = isDone(state, today, habit.id);
+            const stats = habitStats(state, habit.id, today);
+            const isCelebrating = celebration?.id === habit.id;
             return (
-              <div key={task.id} style={{ position:"relative" }}>
-                {isC && (
-                  <div style={{ position:"absolute", top:-8, right:40, zIndex:10,
-                    background:"#E8A838", color:"#0F0F1A", fontWeight:800,
-                    padding:"4px 10px", borderRadius:999, fontSize:13,
-                    animation:"popUp 1.2s ease forwards", pointerEvents:"none" }}>
+              <div key={habit.id} style={{ position: "relative", display: "flex", alignItems: "center", gap: 2 }}>
+                {isCelebrating && (
+                  <div aria-hidden="true" style={{ position: "absolute", top: -8, right: 70, zIndex: 10,
+                    background: "#E8A838", color: "#0F0F1A", fontWeight: 800,
+                    padding: "4px 10px", borderRadius: 999, fontSize: 13,
+                    animation: "popUp 1.2s ease forwards", pointerEvents: "none" }}>
                     {celebration.text}
                   </div>
                 )}
-                <div onClick={() => toggleTask(task.id)} style={s.taskRow(task.done)}>
-                  <div style={s.check(task.done, c?.color)}>
-                    {task.done && <span style={{ color:"#0F0F1A", fontSize:13, fontWeight:900 }}>✓</span>}
-                  </div>
-                  <div style={{ flex:1, minWidth:0 }}>
-                    <div style={{ fontSize:15, fontWeight:500,
-                      color: task.done ? "#9B8AB0" : "#F0EAF8",
-                      textDecoration: task.done ? "line-through" : "none",
+                <button type="button" onClick={() => toggle(habit)} aria-pressed={done}
+                        aria-label={`${habit.text}, ${XP_VALUES[habit.difficulty]} XP${done ? ", done" : ""}`}
+                        style={s.taskRow(done)}>
+                  <span style={s.check(done, c?.color)} aria-hidden="true">
+                    {done && <span style={{ color: "#0F0F1A", fontSize: 13, fontWeight: 900 }}>✓</span>}
+                  </span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "block", fontSize: 15, fontWeight: 500,
+                      color: done ? "#9B8AB0" : "#F0EAF8",
+                      textDecoration: done ? "line-through" : "none",
                       textDecorationColor: "#9B8AB0" }}>
-                      {task.text}
-                    </div>
-                    <div style={{ display:"flex", gap:8, marginTop:4, alignItems:"center" }}>
+                      {habit.text}
+                    </span>
+                    <span style={{ display: "flex", gap: 8, marginTop: 4, alignItems: "center", flexWrap: "wrap" }}>
                       <span style={s.tag(c?.color)}>{c?.emoji} {c?.label}</span>
-                      <span style={{ fontSize:11, color:"#E8A838" }}>+{xp} XP</span>
-                      <span style={{ fontSize:10, color:"#9B8AB0", textTransform:"uppercase", letterSpacing:.5 }}>{task.difficulty}</span>
-                    </div>
-                  </div>
-                  <button onClick={e => { e.stopPropagation(); removeTask(task.id); }} style={{
-                    background:"none", border:"none", color:"#9B8AB0", cursor:"pointer",
-                    fontSize:20, padding:4, lineHeight:1, opacity:.5 }}>×</button>
-                </div>
+                      <span style={{ fontSize: 11, color: "#E8A838" }}>+{XP_VALUES[habit.difficulty]} XP</span>
+                      <span style={{ fontSize: 10, color: "#9B8AB0", textTransform: "uppercase", letterSpacing: .5 }}>
+                        {habit.recurring ? "daily" : "one-off"}
+                      </span>
+                      {stats.count > 0 && (
+                        <span style={{ fontSize: 11, color: "#9B8AB0" }}>
+                          done {stats.count}×{stats.streak > 1 ? ` · 🔥${stats.streak}` : ""}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                </button>
+                <button type="button" style={s.iconBtn} aria-label={`Edit ${habit.text}`}
+                        onClick={() => setForm({ id: habit.id, text: habit.text,
+                          category: habit.category, difficulty: habit.difficulty,
+                          recurring: habit.recurring })}>
+                  ✎
+                </button>
+                <button type="button" style={{ ...s.iconBtn, fontSize: 20 }}
+                        aria-label={`Delete ${habit.text}`}
+                        onClick={() => removeHabit(habit.id)}>
+                  ×
+                </button>
               </div>
             );
           })}
         </div>
 
-        {/* ── Add task panel ── */}
-        {showAdd && (
-          <div style={{ marginTop:16, background:"rgba(28,21,51,.97)", border:"1px solid rgba(139,107,177,.4)", borderRadius:20, padding:20 }}>
-            <p style={{ marginBottom:14, fontWeight:600, color:"#C8A8E9" }}>New Task</p>
+        {/* Add / edit panel */}
+        {form && (
+          <form style={{ marginTop: 16, background: "rgba(28,21,51,.97)", border: "1px solid rgba(139,107,177,.4)", borderRadius: 20, padding: 20 }}
+                onSubmit={e => { e.preventDefault(); submitForm(); }}>
+            <p style={{ marginBottom: 14, fontWeight: 600, color: "#C8A8E9" }}>
+              {form.id ? "Edit Task" : "New Task"}
+            </p>
+            <label htmlFor="task-text" style={{ fontSize: 12, color: "#9B8AB0", display: "block", marginBottom: 6 }}>
+              What do you want to accomplish?
+            </label>
+            <input id="task-text" style={s.addInput} autoFocus
+              placeholder="e.g. Revise lecture notes"
+              value={form.text}
+              onChange={e => setForm(p => ({ ...p, text: e.target.value }))} />
 
-            <input
-              style={s.addInput}
-              placeholder="What do you want to accomplish?"
-              value={newTask.text}
-              onChange={e => setNewTask(p => ({ ...p, text: e.target.value }))}
-              onKeyDown={e => e.key === "Enter" && addTask()}
-            />
-
-            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:14 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
               <div>
-                <p style={{ marginBottom:6, fontSize:12, color:"#9B8AB0" }}>Category</p>
+                <p style={{ marginBottom: 6, fontSize: 12, color: "#9B8AB0" }}>Category</p>
                 {CATEGORIES.map(c => (
-                  <button key={c.id} onClick={() => setNewTask(p => ({ ...p, category: c.id }))}
-                    style={s.catBtn(newTask.category===c.id, c.color)}>
+                  <button type="button" key={c.id} aria-pressed={form.category === c.id}
+                    onClick={() => setForm(p => ({ ...p, category: c.id }))}
+                    style={s.optBtn(form.category === c.id, c.color)}>
                     {c.emoji} {c.label}
                   </button>
                 ))}
               </div>
               <div>
-                <p style={{ marginBottom:6, fontSize:12, color:"#9B8AB0" }}>Difficulty</p>
+                <p style={{ marginBottom: 6, fontSize: 12, color: "#9B8AB0" }}>Difficulty</p>
                 {DIFFS.map(d => (
-                  <button key={d.id} onClick={() => setNewTask(p => ({ ...p, difficulty: d.id }))}
-                    style={s.diffBtn(newTask.difficulty===d.id, d.color)}>
-                    {d.label} <span style={{ fontSize:11, opacity:.7 }}>+{d.xp} XP</span>
+                  <button type="button" key={d.id} aria-pressed={form.difficulty === d.id}
+                    onClick={() => setForm(p => ({ ...p, difficulty: d.id }))}
+                    style={s.optBtn(form.difficulty === d.id, d.color)}>
+                    {d.label} <span style={{ fontSize: 11, opacity: .7 }}>+{d.xp} XP</span>
                   </button>
                 ))}
+                <p style={{ margin: "10px 0 6px", fontSize: 12, color: "#9B8AB0" }}>Repeats</p>
+                <button type="button" aria-pressed={form.recurring}
+                  onClick={() => setForm(p => ({ ...p, recurring: true }))}
+                  style={s.optBtn(form.recurring, "#8B6BB1")}>🔁 Every day</button>
+                <button type="button" aria-pressed={!form.recurring}
+                  onClick={() => setForm(p => ({ ...p, recurring: false }))}
+                  style={s.optBtn(!form.recurring, "#8B6BB1")}>📌 Just today</button>
               </div>
             </div>
 
-            <div style={{ display:"flex", gap:10 }}>
-              <button onClick={addTask} style={{ flex:1, padding:12, borderRadius:12, border:"none",
-                background:"linear-gradient(135deg,#8B6BB1,#C8A8E9)",
-                color:"#0F0F1A", fontWeight:700, fontSize:14, cursor:"pointer" }}>
-                Add Task ✨
+            <div style={{ display: "flex", gap: 10 }}>
+              <button type="submit" style={{ flex: 1, padding: 12, borderRadius: 12, border: "none",
+                background: "linear-gradient(135deg,#8B6BB1,#C8A8E9)",
+                color: "#0F0F1A", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>
+                {form.id ? "Save changes" : "Add Task ✨"}
               </button>
-              <button onClick={() => setShowAdd(false)} style={{ padding:"12px 18px", borderRadius:12,
-                border:"1px solid rgba(255,255,255,.1)", background:"transparent",
-                color:"#9B8AB0", cursor:"pointer", fontSize:14 }}>
+              <button type="button" onClick={() => setForm(null)} style={{ padding: "12px 18px", borderRadius: 12,
+                border: "1px solid rgba(255,255,255,.1)", background: "transparent",
+                color: "#9B8AB0", cursor: "pointer", fontSize: 14 }}>
                 Cancel
               </button>
             </div>
-          </div>
+          </form>
         )}
 
-        {/* ── FAB ── */}
-        {!showAdd && (
-          <button onClick={() => setShowAdd(true)} style={{
-            position:"fixed", bottom:28, left:"50%", transform:"translateX(-50%)",
-            padding:"14px 32px", borderRadius:999, border:"none",
-            background:"linear-gradient(135deg,#8B6BB1,#C8A8E9)",
-            color:"#0F0F1A", fontWeight:700, fontSize:15, cursor:"pointer",
-            boxShadow:"0 8px 32px rgba(139,107,177,.4)",
-            display:"flex", alignItems:"center", gap:8,
-          }}>
-            <span style={{ fontSize:18 }}>＋</span> Add Task
+        {!form && (
+          <button type="button"
+            onClick={() => setForm({ text: "", category: "life", difficulty: "easy", recurring: true })}
+            style={{
+              position: "fixed", bottom: 28, left: "50%", transform: "translateX(-50%)",
+              padding: "14px 32px", borderRadius: 999, border: "none",
+              background: "linear-gradient(135deg,#8B6BB1,#C8A8E9)",
+              color: "#0F0F1A", fontWeight: 700, fontSize: 15, cursor: "pointer",
+              boxShadow: "0 8px 32px rgba(139,107,177,.4)",
+              display: "flex", alignItems: "center", gap: 8,
+            }}>
+            <span style={{ fontSize: 18 }} aria-hidden="true">＋</span> Add Task
           </button>
         )}
-      </div>
+      </main>
     </div>
   );
 }
